@@ -132,8 +132,29 @@ def _today() -> date:
 
 # ── 纯函数（pytest 锚正确性；金额/比率关键代码，与看板逐字等价）─────────
 
+# 沪深交易所休市日（周末之外）落在「第三个周五」时的交割日顺延锚点（QI-BUG-19）。
+# 2024–2027 已知三个：春节（2024-02-16、2026-02-20）与端午（2026-06-19）。
+# 新增年份须在次年 1 月前补录，否则新年的休市日第三个周五仍按不避休市日处理。
+_CN_MARKET_HOLIDAYS: frozenset[date] = frozenset({
+    date(2024, 2, 16),  # 春节
+    date(2026, 2, 20),  # 春节
+    date(2026, 6, 19),  # 端午
+})
+
+
+def _roll_to_trading_day(d: date) -> date:
+    """交割日落休市日（周末 / 沪深交易所假日）→ 顺延到下一交易日（QI-BUG-19）。"""
+    while d.weekday() >= 5 or d in _CN_MARKET_HOLIDAYS:
+        d += timedelta(days=1)
+    return d
+
+
 def next_delivery_date(now: date | None = None) -> date:
-    """股指期货交割日：每月第三个周五；当月已过 → 次月。主力连续按最近交割月近似。"""
+    """股指期货交割日：每月第三个周五；当月已过 → 次月。主力连续按最近交割月近似。
+
+    第三个周五落休市日时顺延到下一交易日（QI-BUG-19：此前 2024-02-16 / 2026-02-20 /
+    2026-06-19 三处把休市日当交割日，剩余自然日与年化随之偏小）。
+    """
     d = now or _today()
     for add_month in range(0, 3):
         y, m = d.year, d.month + add_month
@@ -143,8 +164,8 @@ def next_delivery_date(now: date | None = None) -> date:
         first_friday = first + timedelta(days=(4 - first.weekday()) % 7)
         third = first_friday + timedelta(days=14)
         if third >= d:
-            return third
-    return third  # pragma: no cover —— 循环 3 个月必命中
+            return _roll_to_trading_day(third)
+    return _roll_to_trading_day(third)  # pragma: no cover —— 循环 3 个月必命中
 
 
 def annualize(basis_pct: float, now: date | None = None) -> float:
@@ -607,6 +628,16 @@ def _idx_minute_points(day: str) -> dict[str, list[tuple[int, float]]]:
         except Exception as e:  # noqa: BLE001 - 单品种失败缺线
             logger.warning("分时现货失败 %s: %s", p["idx"], e)
     return out
+
+
+def fut_minute_points(day: str) -> dict[str, list[tuple[int, float]]]:
+    """公开门面（QI-STD-34）：看板 shim 经此取四品种期货分钟点，不再越过接口直达私有名。"""
+    return _fut_minute_points(day)
+
+
+def idx_minute_points(day: str) -> dict[str, list[tuple[int, float]]]:
+    """公开门面（QI-STD-34）：看板 shim 经此取四现货指数分钟点，不再越过接口直达私有名。"""
+    return _idx_minute_points(day)
 
 
 def build_intraday(day: str | None = None) -> dict[str, Any]:

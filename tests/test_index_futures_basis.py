@@ -85,6 +85,24 @@ class TestDeliveryDate:
         monkeypatch.setattr(svc, "_now", lambda: datetime(2026, 11, 30, 15, 0, 0, tzinfo=CN))
         assert svc.next_delivery_date() == date(2026, 12, 18)
 
+    @pytest.mark.parametrize(
+        "anchor,roll_to",
+        [
+            # QI-BUG-19：第三个周五落休市日 → 顺延到下一交易日（此前把休市日当交割日，
+            # 剩余自然日与年化随之偏小）
+            (date(2024, 2, 16), date(2024, 2, 19)),  # 2024 春节
+            (date(2026, 2, 20), date(2026, 2, 23)),  # 2026 春节
+            (date(2026, 6, 19), date(2026, 6, 22)),  # 2026 端午
+        ],
+    )
+    def test_delivery_day_rolls_over_market_holiday(self, anchor, roll_to):
+        """交割日恰逢沪深休市日 → 顺延至下一交易日（周末/假日均避）。"""
+        assert svc.next_delivery_date(anchor) == roll_to
+
+    def test_roll_skips_weekend_then_holiday(self):
+        """顺延链跨周末后再跨假日仍只落交易日。"""
+        assert svc._roll_to_trading_day(date(2026, 2, 20)) == date(2026, 2, 23)
+
 
 class TestAnnualize:
     def test_gold_sample_if(self):
