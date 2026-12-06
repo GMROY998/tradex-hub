@@ -171,6 +171,41 @@ class TestUnsettledTodayGuard:
         assert [b["date"] for b in store.load_bars("IC-IM")] == [20240102]
 
 
+class TestLegUnsettledGuard:
+    """QI-BUG-07（H1）：腿级原料同样不得落未定稿当日（append-only 不可修正）。"""
+
+    def test_intraday_sync_writes_no_today_leg(self, monkeypatch, tmp_store):
+        """盘中（16:00 前）同步：价格差主面被闸掉，腿库也不得出现当日行。"""
+        monkeypatch.setattr(svc, "daily_bars", lambda p, count=0: {
+            "ok": True, "product": p, "source": "tq",
+            "bars": _bars([20240102, 20240103], 100.0 if p == "IC" else 60.0),
+        })
+        real_drop = svc._drop_unsettled_today
+        monkeypatch.setattr(
+            svc, "_drop_unsettled_today",
+            lambda bars, now=None: real_drop(bars, svc.datetime(2024, 1, 3, 12, 0)),
+        )
+        r = svc.sync_pair_daily("IC-IM")
+        assert r["ok"] is True and r["added"] == [20240102]
+        legs = store.load_leg_bars("IC-IM")
+        assert [x["date"] for x in legs] == [20240102], "盘中同步把未定稿当日腿写进了只增库"
+
+    def test_after_settlement_writes_today_leg(self, monkeypatch, tmp_store):
+        """定稿后（16:00 后）同步：当日腿照常落库（闸门只在未定稿时拦）。"""
+        monkeypatch.setattr(svc, "daily_bars", lambda p, count=0: {
+            "ok": True, "product": p, "source": "tq",
+            "bars": _bars([20240102, 20240103], 100.0 if p == "IC" else 60.0),
+        })
+        real_drop = svc._drop_unsettled_today
+        monkeypatch.setattr(
+            svc, "_drop_unsettled_today",
+            lambda bars, now=None: real_drop(bars, svc.datetime(2024, 1, 3, 16, 30)),
+        )
+        r = svc.sync_pair_daily("IC-IM")
+        assert r["ok"] is True and r["added"] == [20240102, 20240103]
+        assert [x["date"] for x in store.load_leg_bars("IC-IM")] == [20240102, 20240103]
+
+
 class TestLegAppendBestEffort:
     """SPREAD-05：腿级原料落库失败不致命（sync 主面照常成功，视图层诚实降级）。"""
 

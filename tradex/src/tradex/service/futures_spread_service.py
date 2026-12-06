@@ -526,10 +526,19 @@ def sync_pair_daily(pair: str, count: int = 0, include_today: bool = False) -> d
         return {"ok": False, "pair": norm, "reason": stored.get("reason", "落库失败")}
     # 腿级 OHLC 原料同步落库（SPREAD-05 封板标记判定面；共同交易日子集，
     # INSERT OR IGNORE 幂等；失败不致命——视图层诚实降级，无腿数据只少封板标记）
-    try:
-        futures_spread_store.append_leg_bars(norm, a_bars, b_bars, source=source)
-    except Exception as exc:  # noqa: BLE001 - 原料落库失败记因后继续
-        logger.warning("腿级原料落库失败 %s: %s", norm, exc)
+    #
+    # QI-BUG-07（qc-20261205 H1，2026-12-06 修）：腿 bar 必须与价差 bar 过同一道
+    # 「未定稿当日」闸门。旧实现把**原始两腿**直接写进 append-only 的
+    # spread_leg_daily——交易日 16:00 前打开一次期指页就触发同步，半程 OHLC 被
+    # 永久钉死；定稿后的覆盖路径对已写行无效（纯 INSERT OR IGNORE），封板标记
+    # 基线永久失真。故此处按定稿口径过滤两腿：宁缺毋假，盘中不落当日腿。
+    a_settled = _drop_unsettled_today(a_bars)
+    b_settled = _drop_unsettled_today(b_bars)
+    if a_settled and b_settled:
+        try:
+            futures_spread_store.append_leg_bars(norm, a_settled, b_settled, source=source)
+        except Exception as exc:  # noqa: BLE001 - 原料落库失败记因后继续
+            logger.warning("腿级原料落库失败 %s: %s", norm, exc)
     logger.info("价差日K同步 %s：+%d / 跳 %d / 总 %d（源 %s）",
                 norm, len(stored["added"]), stored["skipped"], stored["total"], source)
     return {
